@@ -34,6 +34,10 @@ window.__ModuleLoader__.load({
       selected: '已选 {n}/{total}',
       optionReasoning: '思考过程',
       optionTime: '显示时间',
+      mobile: '手机阅读（PNG）',
+      folder: '固定保存目录',
+      resetFolder: '恢复默认下载',
+      folderError: '目录不可用，请重新选择或恢复默认下载。',
       preview: '预览',
       exportPng: '导出 PNG',
       exportHtml: '导出 HTML',
@@ -90,6 +94,10 @@ window.__ModuleLoader__.load({
       selected: '{n} of {total} selected',
       optionReasoning: 'Reasoning',
       optionTime: 'Timestamps',
+      mobile: 'Phone layout (PNG)',
+      folder: 'Set export folder',
+      resetFolder: 'Use default downloads',
+      folderError: 'Folder unavailable. Select it again or restore default downloads.',
       preview: 'Preview',
       exportPng: 'Export PNG',
       exportHtml: 'Export HTML',
@@ -640,7 +648,55 @@ window.__ModuleLoader__.load({
       return (base || 'session').slice(0, 64)
     }
 
-    function saveBlob(blob, name) {
+    // Store only the user-selected handle, never chat content or an absolute path.
+    function folderPreference(value) {
+      return new Promise((resolve, reject) => {
+        const open = indexedDB.open(TRIGGER_ID, 1)
+        open.onupgradeneeded = () => open.result.createObjectStore('settings')
+        open.onerror = () => reject(open.error)
+        open.onsuccess = () => {
+          const db = open.result
+          try {
+            const tx = db.transaction('settings', value === undefined ? 'readonly' : 'readwrite')
+            const store = tx.objectStore('settings')
+            const req = value === undefined ? store.get('folder') : value ? store.put(value, 'folder') : store.delete('folder')
+            tx.oncomplete = () => resolve(req.result)
+            tx.onabort = () => reject(tx.error)
+          } catch (error) {
+            reject(error)
+          } finally {
+            db.close()
+          }
+        }
+      })
+    }
+
+    async function prepareFolder(folder, t) {
+      if (!folder) return
+      try {
+        if (await folder.requestPermission({ mode: 'readwrite' }) === 'granted') return
+      } catch {}
+      throw new Error(t('folderError'))
+    }
+
+    async function saveBlob(blob, name, folder) {
+      if (folder) {
+        // Avoid replacing an earlier export, including repeated clicks in one dialog.
+        for (let i = 0; i < 1000; i++) {
+          const candidate = i ? name.replace(/\.[^.]+$/, ` (${i})$&`) : name
+          try {
+            await folder.getFileHandle(candidate)
+            continue
+          } catch (error) {
+            if (error.name !== 'NotFoundError') throw error
+          }
+          const file = await folder.getFileHandle(candidate, { create: true })
+          const stream = await file.createWritable()
+          await blob.stream().pipeTo(stream)
+          return
+        }
+        throw new Error('No available export filename')
+      }
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
@@ -1019,9 +1075,11 @@ window.__ModuleLoader__.load({
       return width
     }
 
-    const CANVAS = { W: 880, MARGIN: 22, PAD: 44, SCALE: 2, LIMIT: 7800, FOOT: 54 }
+    const DESKTOP = { W: 880, MARGIN: 22, PAD: 44, SCALE: 2, LIMIT: 7800, FOOT: 54 }
+    const PHONE = { W: 390, MARGIN: 5, PAD: 18, SCALE: 3, LIMIT: 4000, FOOT: 54 }
 
     function buildCanvasLines(doc) {
+      const CANVAS = doc.canvas
       const t = doc.t
       const L = CANVAS.PAD
       const CW = CANVAS.W - CANVAS.PAD * 2
@@ -1175,8 +1233,8 @@ window.__ModuleLoader__.load({
           markdown(parseBlocks(entry.text), {
             x: L + 16,
             width: CW - 32,
-            size: 15,
-            lineHeight: 25,
+            size: CANVAS === PHONE ? 17 : 15,
+            lineHeight: CANVAS === PHONE ? 29 : 25,
             color: CF.text,
             bg: box,
           })
@@ -1212,8 +1270,8 @@ window.__ModuleLoader__.load({
             markdown(parseBlocks(entry.text), {
               x: L,
               width: CW,
-              size: 15,
-              lineHeight: 26,
+              size: CANVAS === PHONE ? 17 : 15,
+              lineHeight: CANVAS === PHONE ? 29 : 26,
               color: CF.text,
             })
           }
@@ -1279,6 +1337,7 @@ window.__ModuleLoader__.load({
     }
 
     function drawHeader(ctx, doc, pageInfo) {
+      const CANVAS = doc.canvas
       const t = doc.t
       const L = CANVAS.PAD
       const R = CANVAS.W - CANVAS.PAD
@@ -1339,6 +1398,7 @@ window.__ModuleLoader__.load({
     }
 
     function drawFooter(ctx, doc, pageInfo) {
+      const CANVAS = doc.canvas
       const t = doc.t
       const L = CANVAS.PAD
       const R = CANVAS.W - CANVAS.PAD
@@ -1367,6 +1427,7 @@ window.__ModuleLoader__.load({
     }
 
     function layoutPages(doc) {
+      const CANVAS = doc.canvas
       const CW = CANVAS.W - CANVAS.PAD * 2
       const titleRuns = parseInline(doc.title).map((run) => ({ ...run, bold: true }))
       doc.__titleLines = wrapRuns(titleRuns, CW, { size: 21, lineHeight: 30, color: CF.head })
@@ -1398,6 +1459,7 @@ window.__ModuleLoader__.load({
     }
 
     function renderPage(doc, info) {
+      const CANVAS = doc.canvas
       const L = CANVAS.PAD
       const R = CANVAS.W - CANVAS.PAD
       const CW = R - L
@@ -1513,9 +1575,33 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useState(null)
       const [includeReasoning, setIncludeReasoning] = useState(false)
       const [showTime, setShowTime] = useState(true)
+      const [mobile, setMobile] = useState(false)
+      const supportsFolder = typeof window.showDirectoryPicker === 'function'
+      const [folder, setFolder] = useState(null)
+      const [loading, setLoading] = useState(supportsFolder)
       const [busy, setBusy] = useState(false)
       const [status, setStatus] = useState({ text: '', tone: '' })
       const dialogRef = useRef(null)
+
+      useEffect(() => {
+        if (!supportsFolder) return
+        folderPreference().then(setFolder, () => setStatus({ text: t('folderError'), tone: 'bad' }))
+          .finally(() => setLoading(false))
+      }, [])
+
+      const changeFolder = async (reset) => {
+        setBusy(true)
+        try {
+          const next = reset ? null : await window.showDirectoryPicker({ mode: 'readwrite' })
+          await folderPreference(next)
+          setFolder(next)
+          setStatus({ text: '', tone: '' })
+        } catch (error) {
+          if (error.name !== 'AbortError') setStatus({ text: t('folderError'), tone: 'bad' })
+        } finally {
+          setBusy(false)
+        }
+      }
 
       useEffect(() => {
         const element = dialogRef.current
@@ -1554,6 +1640,7 @@ window.__ModuleLoader__.load({
         [items, selection, includeReasoning, showTime, title, t]
       )
       const docHtml = useMemo(() => renderDocHtml(previewDoc(model)), [model])
+      const imageDoc = { ...model, canvas: mobile ? PHONE : DESKTOP }
       const fileBase = useMemo(() => safeFileName(title || t('untitled')) + '-' + stamp(new Date()), [title, t])
 
       const toggle = (id) => {
@@ -1580,13 +1667,14 @@ window.__ModuleLoader__.load({
         }
         setBusy(true)
         try {
+          await prepareFolder(folder, t)
           await nextPaint()
           const html = buildHtmlFile(model, t)
-          saveBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), fileBase + '.html')
+          await saveBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), fileBase + '.html', folder)
           setStatus({ text: t('statusHtml'), tone: 'ok' })
         } catch (error) {
           console.error('[dsh-share-chat-card] html export failed', error)
-          setStatus({ text: t('statusHtmlFail'), tone: 'bad' })
+          setStatus({ text: t(folder ? 'folderError' : 'statusHtmlFail'), tone: 'bad' })
         } finally {
           setBusy(false)
         }
@@ -1600,20 +1688,21 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setStatus({ text: t('busy'), tone: '' })
         try {
+          await prepareFolder(folder, t)
           await nextPaint()
-          const pages = layoutPages(model)
+          const pages = layoutPages(imageDoc)
           for (let index = 0; index < pages.length; index += 1) {
             setStatus({ text: t('busyPage', { i: index + 1, n: pages.length }), tone: '' })
-            const canvas = renderPage(model, pages[index])
+            const canvas = renderPage(imageDoc, pages[index])
             const blob = await canvasToBlob(canvas)
             const suffix = pages.length > 1 ? '-' + String(index + 1).padStart(2, '0') : ''
-            saveBlob(blob, fileBase + suffix + '.png')
+            await saveBlob(blob, fileBase + suffix + '.png', folder)
             if (index + 1 < pages.length) await delay(240)
           }
           setStatus({ text: t('statusPng', { n: pages.length }), tone: 'ok' })
         } catch (error) {
           console.error('[dsh-share-chat-card] png export failed', error)
-          setStatus({ text: t('statusPngFail'), tone: 'bad' })
+          setStatus({ text: t(folder ? 'folderError' : 'statusPngFail'), tone: 'bad' })
         } finally {
           setBusy(false)
         }
@@ -1632,8 +1721,8 @@ window.__ModuleLoader__.load({
         setStatus({ text: t('busy'), tone: '' })
         try {
           await nextPaint()
-          const pages = layoutPages(model)
-          const blob = await canvasToBlob(renderPage(model, pages[0]))
+          const pages = layoutPages(imageDoc)
+          const blob = await canvasToBlob(renderPage(imageDoc, pages[0]))
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
           setStatus({ text: pages.length > 1 ? t('statusCopyMulti') : t('statusCopied'), tone: 'ok' })
         } catch (error) {
@@ -1725,6 +1814,16 @@ window.__ModuleLoader__.load({
           ),
           h(
             'div',
+            { className: 'dss-tools-row', style: { paddingTop: 10, alignItems: 'center' } },
+            h('label', { className: 'dss-check' },
+              h('input', { type: 'checkbox', checked: mobile, disabled: busy, onChange: e => setMobile(e.target.checked) }), t('mobile')),
+            supportsFolder && h('button', { className: 'dss-mini', type: 'button', disabled: busy || loading,
+              style: { maxWidth: '65%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+              onClick: () => changeFolder(false) }, t('folder') + (folder ? ': ' + folder.name : '')),
+            folder && h('button', { className: 'dss-mini', type: 'button', disabled: busy, onClick: () => changeFolder(true) }, t('resetFolder'))
+          ),
+          h(
+            'div',
             { className: 'dss-foot' },
             h(
               'div',
@@ -1747,8 +1846,8 @@ window.__ModuleLoader__.load({
               { className: 'dss-actions' },
               status.text ? h('span', { className: 'dss-status', 'data-tone': status.tone }, status.text) : null,
               h('button', { className: 'dss-btn', type: 'button', disabled: busy, onClick: copyPng }, t('copyPng')),
-              h('button', { className: 'dss-btn', type: 'button', disabled: busy, onClick: exportHtml }, t('exportHtml')),
-              h('button', { className: 'dss-btn', 'data-kind': 'primary', type: 'button', disabled: busy, onClick: exportPng }, t('exportPng'))
+              h('button', { className: 'dss-btn', type: 'button', disabled: busy || loading, onClick: exportHtml }, t('exportHtml')),
+              h('button', { className: 'dss-btn', 'data-kind': 'primary', type: 'button', disabled: busy || loading, onClick: exportPng }, t('exportPng'))
             )
           )
         )
