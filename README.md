@@ -16,6 +16,8 @@ A **Share** pill sits in the composer dock. Opening it shows the conversation as
 - **Stats header** — every export starts with one line: date, record count, tool-call count, **turn time**, **span**, and tokens when the assistant steps report usage.
 - **Two toggles** — include reasoning blocks, show timestamps.
 - **Three actions** — copy the PNG to the clipboard, export a single-file HTML page, or export paginated PNG images (`-01`, `-02`, … for long content).
+- **Fixed export folder (optional)** — pick a folder once and later HTML / PNG exports are written there directly; an existing file is never overwritten and gets a ` (1)`, ` (2)` suffix instead. The choice survives reloads and can be cleared with **Restore default downloads**. On DSH Desktop this uses the Host-native directory picker; in a plain browser it falls back to the File System Access API.
+- **Phone layout (PNG)** — reflows the same records at 390 logical px wide (1170 px output at 3×), at most 4000 logical px tall per page (12000 px), paginating beyond that.
 
 ![PNG header with stats](docs/screenshot-png-header.png)
 
@@ -52,7 +54,8 @@ Reload the page after installing. The pill appears in the composer dock above th
 
 ## How it is built
 
-- Client-only: `client.js` registers on the `conversation.composer.dock` slot and reads the loaded Chat store through the slot's standard `useChat` / `useSessions` props. The host half (`index.js`) is deliberately empty.
+- `client.js` registers on the `conversation.composer.dock` slot and reads the loaded Chat store through the slot's standard `useChat` / `useSessions` props. `index.js` only registers one authenticated local write route, `/api/share-chat-card/write`, which saves an already-rendered PNG / HTML blob into the folder the user picked; it never reads a session.
+- Fixed folder: DSH Desktop opens the Host-native picker through `uiWorkspace.pickDirectory()` and stores the path in IndexedDB; a browser falls back to `showDirectoryPicker` and asks for `requestPermission` from the user's click. Files are created exclusively, so a clash picks the next free `name (n).ext` instead of overwriting.
 - The dialog uses a native `<dialog>.showModal()` to reach the top layer; the composer container has `transform` / `backdrop-filter`, so `position: fixed` would be clipped.
 - PNG rendering is hand-written Canvas layout (880 logical px, 2× scale, pagination by line), with mixed character/word line breaking for CJK and Latin text. No `html2canvas`.
 - The HTML export and the preview share one `.dss-doc` stylesheet; the exported file has no external dependencies.

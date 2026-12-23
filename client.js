@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'dshShareChatCard'
     const TRIGGER_ID = 'dsh-share-chat-card'
+    const WRITE_ROUTE = '/api/share-chat-card/write'
 
     // ── locale ────────────────────────────────────────────────────────────
     const ZH = {
@@ -36,6 +37,15 @@ window.__ModuleLoader__.load({
       optionTime: '显示时间',
       mobile: '手机阅读（PNG）',
       folder: '固定保存目录',
+      pickFailed: '选择目录失败，可恢复默认下载',
+      temporary: '目录仅本次有效，重开后请核对目录',
+      restoreFailed: '读取目录失败，当前使用默认下载',
+      resetFailed: '本次已恢复默认下载，未能清除旧设置',
+      folderSelected: '已记住目录，请先点「授权写入」',
+      folderSaved: '已记住保存目录',
+      authorize: '授权写入',
+      ready: '已授权写入',
+      needAccess: '未获得写入权限，请点「授权写入」或恢复默认下载',
       resetFolder: '恢复默认下载',
       folderError: '目录不可用，请重新选择或恢复默认下载。',
       preview: '预览',
@@ -96,6 +106,15 @@ window.__ModuleLoader__.load({
       optionTime: 'Timestamps',
       mobile: 'Phone layout (PNG)',
       folder: 'Set export folder',
+      pickFailed: 'Folder selection failed. Default downloads available',
+      temporary: 'Temporary folder only. Check again on reopening',
+      restoreFailed: 'Cannot restore folder. Using downloads',
+      resetFailed: 'Using downloads for now. Old preference not cleared',
+      folderSelected: 'Folder saved. Click Allow writing.',
+      folderSaved: 'Export folder saved',
+      authorize: 'Allow writing',
+      ready: 'Write access granted',
+      needAccess: 'Click Allow writing or restore downloads.',
       resetFolder: 'Use default downloads',
       folderError: 'Folder unavailable. Select it again or restore default downloads.',
       preview: 'Preview',
@@ -648,8 +667,10 @@ window.__ModuleLoader__.load({
       return (base || 'session').slice(0, 64)
     }
 
-    // Store only the user-selected handle, never chat content or an absolute path.
-    function folderPreference(value) {
+    // Store only the user-selected folder, never chat content. Desktop/remote
+    // clients store the Host path returned by the native picker; plain browsers
+    // keep the File System Access handle under the original 'folder' key.
+    function folderPreference(value, key = 'folder') {
       return new Promise((resolve, reject) => {
         const open = indexedDB.open(TRIGGER_ID, 1)
         open.onupgradeneeded = () => open.result.createObjectStore('settings')
@@ -659,7 +680,7 @@ window.__ModuleLoader__.load({
           try {
             const tx = db.transaction('settings', value === undefined ? 'readonly' : 'readwrite')
             const store = tx.objectStore('settings')
-            const req = value === undefined ? store.get('folder') : value ? store.put(value, 'folder') : store.delete('folder')
+            const req = value === undefined ? store.get(key) : value ? store.put(value, key) : store.delete(key)
             tx.oncomplete = () => resolve(req.result)
             tx.onabort = () => reject(tx.error)
           } catch (error) {
@@ -671,10 +692,18 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function folderBaseName(value) {
+      const parts = String(value || '').split(/[\\/]+/).filter(Boolean)
+      return parts[parts.length - 1] || String(value || '')
+    }
+
     async function prepareFolder(folder, t) {
       if (!folder) return
       try {
-        if (await folder.requestPermission({ mode: 'readwrite' }) === 'granted') return
+        const opts = { mode: 'readwrite' }
+        const state = await folder.queryPermission(opts)
+        if (state === 'granted') return
+        if (state === 'prompt' && await folder.requestPermission(opts) === 'granted') return
       } catch {}
       throw new Error(t('folderError'))
     }
@@ -704,6 +733,35 @@ window.__ModuleLoader__.load({
       anchor.rel = 'noopener'
       anchor.click()
       setTimeout(() => URL.revokeObjectURL(url), 8000)
+    }
+
+    // Ask the plugin's Host to write the finished blob into the directory the
+    // user picked in the native dialog. The Host keeps the original name unless
+    // it already exists, then it picks "name (1).ext" instead of overwriting.
+    async function saveBlobToHost(blob, name, dir) {
+      let response
+      try {
+        response = await fetch(WRITE_ROUTE + '?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(name), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: blob,
+        })
+      } catch (error) {
+        throw new Error('folder network error: ' + (error && error.name ? error.name : 'unknown'))
+      }
+      let result = null
+      try { result = await response.json() } catch {}
+      if (!response.ok || !result || result.ok !== true) {
+        throw new Error('folder write failed: ' + ((result && result.error) || 'HTTP ' + response.status))
+      }
+      return result.value
+    }
+
+    function errorBrief(error) {
+      if (!error) return ''
+      const detail = error.message ? String(error.message) : error.name ? String(error.name) : ''
+      return detail ? ' (' + detail.slice(0, 90) + ')' : ''
     }
 
     function canvasToBlob(canvas) {
@@ -1566,7 +1624,7 @@ window.__ModuleLoader__.load({
     }
 
     function SharePanel(props) {
-      const { t, sessionId, useChat, useSessions, close } = props
+      const { t, sessionId, useChat, useSessions, close, pickFolder } = props
       const title = useSessions ? useSessions((state) => (state.byId[sessionId] || {}).displayTitle) : ''
       const order = useChat ? useChat((state) => state.order) : undefined
       const nodes = useChat ? useChat((state) => state.nodes) : undefined
@@ -1576,8 +1634,10 @@ window.__ModuleLoader__.load({
       const [includeReasoning, setIncludeReasoning] = useState(false)
       const [showTime, setShowTime] = useState(true)
       const [mobile, setMobile] = useState(false)
-      const supportsFolder = typeof window.showDirectoryPicker === 'function'
+      const nativeFolder = typeof pickFolder === 'function'
+      const supportsFolder = nativeFolder || typeof window.showDirectoryPicker === 'function'
       const [folder, setFolder] = useState(null)
+      const [folderPath, setFolderPath] = useState('')
       const [loading, setLoading] = useState(supportsFolder)
       const [busy, setBusy] = useState(false)
       const [status, setStatus] = useState({ text: '', tone: '' })
@@ -1585,24 +1645,65 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!supportsFolder) return
-        folderPreference().then(setFolder, () => setStatus({ text: t('folderError'), tone: 'bad' }))
+        const restore = nativeFolder
+          ? folderPreference(undefined, 'folderPath').then((value) => setFolderPath(typeof value === 'string' ? value : ''))
+          : folderPreference().then(setFolder)
+        restore.catch(() => setStatus({ text: t('restoreFailed'), tone: 'bad' }))
           .finally(() => setLoading(false))
       }, [])
 
-      const changeFolder = async (reset) => {
-        setBusy(true)
+      const [choosing, setChoosing] = useState(false)
+      const authorize = async () => {
+        setChoosing(true)
         try {
-          const next = reset ? null : await window.showDirectoryPicker({ mode: 'readwrite' })
-          if (next && await next.requestPermission({ mode: 'readwrite' }) !== 'granted') {
-            throw new Error(t('folderError'))
-          }
-          await folderPreference(next)
-          setFolder(next)
+          await prepareFolder(folder, t)
+          setStatus({ text: t('ready'), tone: 'ok' })
+        } catch {
+          setStatus({ text: t('needAccess'), tone: 'bad' })
+        } finally { setChoosing(false) }
+      }
+      const changeFolder = async (reset) => {
+        setChoosing(true)
+        try {
           setStatus({ text: '', tone: '' })
+          if (nativeFolder) {
+            if (reset) {
+              setFolderPath('')
+              try {
+                await folderPreference(null, 'folderPath')
+              } catch (error) {
+                setStatus({ text: t('resetFailed') + ' (' + error.name + ')', tone: 'bad' })
+              }
+              return
+            }
+            const picked = await pickFolder()
+            if (!picked) return
+            setFolderPath(picked)
+            try {
+              await folderPreference(picked, 'folderPath')
+              setStatus({ text: t('folderSaved'), tone: 'ok' })
+            } catch (error) {
+              setStatus({ text: t('temporary') + ' (' + error.name + ')', tone: 'bad' })
+            }
+            return
+          }
+          const next = reset ? null : await window.showDirectoryPicker({ mode: 'readwrite', id: 'share-card' })
+          setFolder(next)
+          try {
+            await folderPreference(next)
+            let ready = false
+            if (next?.queryPermission) {
+              try { ready = await next.queryPermission({ mode: 'readwrite' }) === 'granted' } catch {}
+            }
+            setStatus({ text: reset ? '' : t(ready ? 'ready' : 'folderSelected'), tone: ready ? 'ok' : '' })
+          } catch (error) {
+            setStatus({ text: t(reset ? 'resetFailed' : 'temporary') + ' (' + error.name + ')', tone: 'bad' })
+          }
         } catch (error) {
-          if (error.name !== 'AbortError') setStatus({ text: t('folderError'), tone: 'bad' })
+          if (error.name === 'AbortError') setStatus({ text: '', tone: '' })
+          else setStatus({ text: t('pickFailed') + ' (' + error.name + ')', tone: 'bad' })
         } finally {
-          setBusy(false)
+          setChoosing(false)
         }
       }
 
@@ -1645,6 +1746,10 @@ window.__ModuleLoader__.load({
       const docHtml = useMemo(() => renderDocHtml(previewDoc(model)), [model])
       const imageDoc = { ...model, canvas: mobile ? PHONE : DESKTOP }
       const fileBase = useMemo(() => safeFileName(title || t('untitled')) + '-' + stamp(new Date()), [title, t])
+      const folderTarget = nativeFolder ? folderPath : folder
+      const folderLabel = nativeFolder ? folderBaseName(folderPath) : folder ? folder.name : ''
+      const writeBlob = (blob, name) =>
+        nativeFolder && folderPath ? saveBlobToHost(blob, name, folderPath) : saveBlob(blob, name, nativeFolder ? null : folder)
 
       const toggle = (id) => {
         const next = new Set(selection)
@@ -1670,18 +1775,17 @@ window.__ModuleLoader__.load({
         }
         setBusy(true)
         try {
-          // Export starts with a click; perform the permission request before other awaits.
-          if (folder && await folder.requestPermission({ mode: 'readwrite' }) !== 'granted') {
-            setStatus({ text: t('folderError'), tone: 'bad' })
+          if (!nativeFolder && folder && await folder.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+            setStatus({ text: t('needAccess'), tone: 'bad' })
             return
           }
           await nextPaint()
           const html = buildHtmlFile(model, t)
-          await saveBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), fileBase + '.html', folder)
+          await writeBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), fileBase + '.html')
           setStatus({ text: t('statusHtml'), tone: 'ok' })
         } catch (error) {
           console.error('[dsh-share-chat-card] html export failed', error)
-          setStatus({ text: t(folder ? 'folderError' : 'statusHtmlFail'), tone: 'bad' })
+          setStatus({ text: t(folderTarget ? 'folderError' : 'statusHtmlFail') + errorBrief(error), tone: 'bad' })
         } finally {
           setBusy(false)
         }
@@ -1695,9 +1799,8 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setStatus({ text: t('busy'), tone: '' })
         try {
-          // Export starts with a click; perform the permission request before other awaits.
-          if (folder && await folder.requestPermission({ mode: 'readwrite' }) !== 'granted') {
-            setStatus({ text: t('folderError'), tone: 'bad' })
+          if (!nativeFolder && folder && await folder.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+            setStatus({ text: t('needAccess'), tone: 'bad' })
             return
           }
           await nextPaint()
@@ -1707,13 +1810,13 @@ window.__ModuleLoader__.load({
             const canvas = renderPage(imageDoc, pages[index])
             const blob = await canvasToBlob(canvas)
             const suffix = pages.length > 1 ? '-' + String(index + 1).padStart(2, '0') : ''
-            await saveBlob(blob, fileBase + suffix + '.png', folder)
+            await writeBlob(blob, fileBase + suffix + '.png')
             if (index + 1 < pages.length) await delay(240)
           }
           setStatus({ text: t('statusPng', { n: pages.length }), tone: 'ok' })
         } catch (error) {
           console.error('[dsh-share-chat-card] png export failed', error)
-          setStatus({ text: t(folder ? 'folderError' : 'statusPngFail'), tone: 'bad' })
+          setStatus({ text: t(folderTarget ? 'folderError' : 'statusPngFail') + errorBrief(error), tone: 'bad' })
         } finally {
           setBusy(false)
         }
@@ -1828,10 +1931,12 @@ window.__ModuleLoader__.load({
             { className: 'dss-tools-row', style: { paddingTop: 10, alignItems: 'center' } },
             h('label', { className: 'dss-check' },
               h('input', { type: 'checkbox', checked: mobile, disabled: busy, onChange: e => setMobile(e.target.checked) }), t('mobile')),
-            supportsFolder && h('button', { className: 'dss-mini', type: 'button', disabled: busy || loading,
+            supportsFolder && h('button', { className: 'dss-mini', type: 'button', disabled: busy || loading || choosing,
+              title: nativeFolder ? (folderPath || undefined) : undefined,
               style: { maxWidth: '65%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-              onClick: () => changeFolder(false) }, t('folder') + (folder ? ': ' + folder.name : '')),
-            folder && h('button', { className: 'dss-mini', type: 'button', disabled: busy, onClick: () => changeFolder(true) }, t('resetFolder'))
+              onClick: () => changeFolder(false) }, t('folder') + (folderLabel ? ': ' + folderLabel : '')),
+            !nativeFolder && folder && h('button', { className: 'dss-mini', type: 'button', disabled: busy || choosing, onClick: authorize }, t('authorize')),
+            supportsFolder && h('button', { className: 'dss-mini', type: 'button', disabled: busy || loading || choosing, onClick: () => changeFolder(true) }, t('resetFolder'))
           ),
           h(
             'div',
@@ -1857,8 +1962,8 @@ window.__ModuleLoader__.load({
               { className: 'dss-actions' },
               status.text ? h('span', { className: 'dss-status', 'data-tone': status.tone }, status.text) : null,
               h('button', { className: 'dss-btn', type: 'button', disabled: busy, onClick: copyPng }, t('copyPng')),
-              h('button', { className: 'dss-btn', type: 'button', disabled: busy || loading, onClick: exportHtml }, t('exportHtml')),
-              h('button', { className: 'dss-btn', 'data-kind': 'primary', type: 'button', disabled: busy || loading, onClick: exportPng }, t('exportPng'))
+              h('button', { className: 'dss-btn', type: 'button', disabled: busy || loading || choosing, onClick: exportHtml }, t('exportHtml')),
+              h('button', { className: 'dss-btn', 'data-kind': 'primary', type: 'button', disabled: busy || loading || choosing, onClick: exportPng }, t('exportPng'))
             )
           )
         )
@@ -1898,6 +2003,7 @@ window.__ModuleLoader__.load({
               sessionId: props.sessionId,
               useChat: props.useChat,
               useSessions: props.useSessions,
+              pickFolder: props.pickFolder,
               close: () => setOpen(false),
             })
           : null
@@ -1921,7 +2027,14 @@ window.__ModuleLoader__.load({
             name: 'conversation.composer.dock',
             id: TRIGGER_ID,
             order: 12,
-            inject: () => ({ t }),
+            inject: () => {
+              let pickFolder
+              try {
+                const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : ctx.uiWorkspace
+                if (workspace && typeof workspace.pickDirectory === 'function') pickFolder = () => workspace.pickDirectory()
+              } catch {}
+              return { t, pickFolder }
+            },
           },
           ShareTrigger
         )
