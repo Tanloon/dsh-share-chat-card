@@ -1593,6 +1593,9 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           const next = reset ? null : await window.showDirectoryPicker({ mode: 'readwrite' })
+          if (next && await next.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+            throw new Error(t('folderError'))
+          }
           await folderPreference(next)
           setFolder(next)
           setStatus({ text: '', tone: '' })
@@ -1667,7 +1670,11 @@ window.__ModuleLoader__.load({
         }
         setBusy(true)
         try {
-          await prepareFolder(folder, t)
+          // Export starts with a click; perform the permission request before other awaits.
+          if (folder && await folder.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+            setStatus({ text: t('folderError'), tone: 'bad' })
+            return
+          }
           await nextPaint()
           const html = buildHtmlFile(model, t)
           await saveBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), fileBase + '.html', folder)
@@ -1688,7 +1695,11 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setStatus({ text: t('busy'), tone: '' })
         try {
-          await prepareFolder(folder, t)
+          // Export starts with a click; perform the permission request before other awaits.
+          if (folder && await folder.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+            setStatus({ text: t('folderError'), tone: 'bad' })
+            return
+          }
           await nextPaint()
           const pages = layoutPages(imageDoc)
           for (let index = 0; index < pages.length; index += 1) {
