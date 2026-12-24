@@ -16,6 +16,8 @@
 - **统计头** —— 每份导出顶部一行：日期、记录数、工具调用次数、**耗时**、**跨度**，助手步上报了 usage 时再加 token 消耗。
 - **两个开关** —— 思考过程、显示时间。
 - **三个动作** —— 复制图片（PNG 进剪贴板，可直接粘贴）、导出 HTML（单文件、零外部依赖）、导出 PNG（长内容自动分页，文件名带 `-01`/`-02` 序号）。
+- **固定保存目录（可选）** —— 点「固定保存目录」选一个文件夹，路径会被记住，之后的 HTML / PNG 导出直接写进去；同名文件自动加 ` (1)`、` (2)`，不覆盖旧文件。重载页面后仍然生效，点「恢复默认下载」可清除。DSH 桌面端使用宿主的系统目录选择器，浏览器里退回 File System Access API。
+- **手机阅读（PNG）** —— 勾上后按 390 逻辑宽（3× 输出 1170 px）重新排版，单页最高 4000 逻辑像素（12000 px），超长再分页。
 
 ![PNG 页眉里的统计行](docs/screenshot-png-header.png)
 
@@ -52,7 +54,8 @@ dsh plugin --profile web add github:Tanloon/dsh-share-chat-card
 
 ## 实现要点
 
-- Client-only：`client.js` 挂在 `conversation.composer.dock` 槽位，通过槽位标准 props 的 `useChat` / `useSessions` 读已加载的 Chat store；宿主侧 `index.js` 故意留空。
+- `client.js` 挂在 `conversation.composer.dock` 槽位，通过槽位标准 props 的 `useChat` / `useSessions` 读已加载的 Chat store；`index.js` 只提供一个需登录态的本地写入路由 `/api/share-chat-card/write`，把用户选中的目录和已渲染的 PNG / HTML blob 写成文件，不读取会话。
+- 固定目录：桌面端用 `uiWorkspace.pickDirectory()` 打开宿主原生目录选择器，路径存进 IndexedDB；浏览器端退回 `showDirectoryPicker`，需要时由用户点击授权按钮再 `requestPermission`。写入时用独占创建避免覆盖同名旧文件。
 - 弹窗用原生 `<dialog>.showModal()` 进入 top layer —— composer 容器带 `transform` / `backdrop-filter`，`position:fixed` 会被裁切。
 - PNG 是手写 Canvas 排版（不引 html2canvas）：880 逻辑宽、2 倍缩放、按行分页，中英文按字符/单词混合断行。
 - HTML 与预览共用同一份 `.dss-doc` 样式，导出文件自包含。

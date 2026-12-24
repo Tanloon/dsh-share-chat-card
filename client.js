@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'dshShareChatCard'
     const TRIGGER_ID = 'dsh-share-chat-card'
+    const WRITE_ROUTE = '/api/share-chat-card/write'
 
     // ── locale ────────────────────────────────────────────────────────────
     const ZH = {
@@ -34,6 +35,22 @@ window.__ModuleLoader__.load({
       selected: '已选 {n}/{total}',
       optionReasoning: '思考过程',
       optionTime: '显示时间',
+      mobile: '手机阅读（PNG）',
+      layout: 'PNG 表格（仅影响图片）', auto: '智能排版', standard: '标准表格', wide: '横向宽表', cards: '逐行卡片',
+      group: '每组数据列（保留首列）', automatic: '自动', long: '尽量单张长图', repeat: '续页重复表头',
+      inspectPng: '预览 PNG', backHtml: '返回记录', prev: '上一页', next: '下一页',
+      folder: '固定保存目录',
+      pickFailed: '选择目录失败，可恢复默认下载',
+      temporary: '目录仅本次有效，重开后请核对目录',
+      restoreFailed: '读取目录失败，当前使用默认下载',
+      resetFailed: '本次已恢复默认下载，未能清除旧设置',
+      folderSelected: '已记住目录，请先点「授权写入」',
+      folderSaved: '已记住保存目录',
+      authorize: '授权写入',
+      ready: '已授权写入',
+      needAccess: '未获得写入权限，请点「授权写入」或恢复默认下载',
+      resetFolder: '恢复默认下载',
+      folderError: '目录不可用，请重新选择或恢复默认下载。',
       preview: '预览',
       exportPng: '导出 PNG',
       exportHtml: '导出 HTML',
@@ -90,6 +107,22 @@ window.__ModuleLoader__.load({
       selected: '{n} of {total} selected',
       optionReasoning: 'Reasoning',
       optionTime: 'Timestamps',
+      mobile: 'Phone layout (PNG)',
+      layout: 'PNG tables (images only)', auto: 'Smart', standard: 'Grid', wide: 'Wide', cards: 'Cards',
+      group: 'Columns per group (+ first)', automatic: 'Auto', long: 'Prefer one long image', repeat: 'Repeat headers',
+      inspectPng: 'Preview PNG', backHtml: 'Back to records', prev: 'Previous', next: 'Next',
+      folder: 'Set export folder',
+      pickFailed: 'Folder selection failed. Default downloads available',
+      temporary: 'Temporary folder only. Check again on reopening',
+      restoreFailed: 'Cannot restore folder. Using downloads',
+      resetFailed: 'Using downloads for now. Old preference not cleared',
+      folderSelected: 'Folder saved. Click Allow writing.',
+      folderSaved: 'Export folder saved',
+      authorize: 'Allow writing',
+      ready: 'Write access granted',
+      needAccess: 'Click Allow writing or restore downloads.',
+      resetFolder: 'Use default downloads',
+      folderError: 'Folder unavailable. Select it again or restore default downloads.',
       preview: 'Preview',
       exportPng: 'Export PNG',
       exportHtml: 'Export HTML',
@@ -228,7 +261,11 @@ window.__ModuleLoader__.load({
 .dss-md pre code{display:block;background:none;padding:0;font-size:12.5px;line-height:1.7;white-space:pre}
 .dss-md blockquote{margin:10px 0;padding:2px 0 2px 12px;border-left:3px solid #dfe3ea;color:#5b6472}
 .dss-md a{color:#4d6bfe;text-decoration:none;border-bottom:1px solid rgba(77,107,254,.3)}
-.dss-md table{border-collapse:collapse;margin:10px 0;font-size:13.5px}
+.dss-md table{border-collapse:collapse;margin:10px 0;font-size:13.5px;width:100%;overflow-wrap:anywhere}
+.dss-table-scroll{overflow:auto}
+.dss-dialog .dss-png{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column}
+.dss-png canvas{width:100%;display:block}
+.dss-dialog .dss-shell>.dss-foot{margin-top:0}
 .dss-md th,.dss-md td{border:1px solid #e5e8ee;padding:5px 9px;text-align:left}
 .dss-md th{background:#f7f8fa;font-weight:600}
 .dss-md hr{border:0;border-top:1px solid #e7eaef;margin:14px 0}
@@ -398,7 +435,7 @@ window.__ModuleLoader__.load({
           blocks.push({ type: 'quote', blocks: parseBlocks(body.join('\n')) })
           continue
         }
-        if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+        if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && isTableDelimiter(lines[i + 1])) {
           const rows = []
           const header = splitRow(line)
           i += 2
@@ -439,14 +476,44 @@ window.__ModuleLoader__.load({
           paragraph.push(lines[i].trim())
           i += 1
         }
-        if (paragraph.length) blocks.push({ type: 'paragraph', runs: parseInline(paragraph.join('\n')) })
+        // A partial preview or malformed table must still advance the parser.
+        if (!paragraph.length) paragraph.push(lines[i++])
+        blocks.push({ type: 'paragraph', runs: parseInline(paragraph.join('\n')) })
       }
       return blocks
     }
 
     function splitRow(line) {
-      const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|')
-      return cells.map((cell) => cell.trim())
+      const cells = []
+      let cell = ''
+      let codeTicks = 0
+      const source = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+      for (let i = 0; i < source.length; i += 1) {
+        const ch = source[i]
+        if (ch === '\\' && source[i + 1] === '|') {
+          cell += '|'
+          i += 1
+        } else if (ch === '`') {
+          let ticks = 1
+          while (source[i + ticks] === '`') ticks += 1
+          if (!codeTicks) codeTicks = ticks
+          else if (codeTicks === ticks) codeTicks = 0
+          cell += '`'.repeat(ticks)
+          i += ticks - 1
+        } else if (ch === '|' && !codeTicks) {
+          cells.push(cell.trim())
+          cell = ''
+        } else {
+          cell += ch
+        }
+      }
+      cells.push(cell.trim())
+      return cells
+    }
+
+    function isTableDelimiter(line) {
+      if (!/^\s*\|?\s*:?-{2,}/.test(line)) return false
+      return splitRow(line).every((cell) => /^:?-{2,}:?$/.test(cell))
     }
 
     function renderInlineHtml(runs) {
@@ -483,7 +550,7 @@ window.__ModuleLoader__.load({
           const rows = block.rows
             .map((row) => '<tr>' + row.map((cell) => '<td>' + renderInlineHtml(parseInline(cell)) + '</td>').join('') + '</tr>')
             .join('')
-          out.push('<table>' + header + rows + '</table>')
+          out.push('<div class="dss-table-scroll"><table><thead>' + header + '</thead><tbody>' + rows + '</tbody></table></div>')
         } else if (block.type === 'hr') {
           out.push('<hr>')
         }
@@ -640,7 +707,65 @@ window.__ModuleLoader__.load({
       return (base || 'session').slice(0, 64)
     }
 
-    function saveBlob(blob, name) {
+    // Store only the user-selected folder, never chat content. Desktop/remote
+    // clients store the Host path returned by the native picker; plain browsers
+    // keep the File System Access handle under the original 'folder' key.
+    function folderPreference(value, key = 'folder') {
+      return new Promise((resolve, reject) => {
+        const open = indexedDB.open(TRIGGER_ID, 1)
+        open.onupgradeneeded = () => open.result.createObjectStore('settings')
+        open.onerror = () => reject(open.error)
+        open.onsuccess = () => {
+          const db = open.result
+          try {
+            const tx = db.transaction('settings', value === undefined ? 'readonly' : 'readwrite')
+            const store = tx.objectStore('settings')
+            const req = value === undefined ? store.get(key) : value ? store.put(value, key) : store.delete(key)
+            tx.oncomplete = () => resolve(req.result)
+            tx.onabort = () => reject(tx.error)
+          } catch (error) {
+            reject(error)
+          } finally {
+            db.close()
+          }
+        }
+      })
+    }
+
+    function folderBaseName(value) {
+      const parts = String(value || '').split(/[\\/]+/).filter(Boolean)
+      return parts[parts.length - 1] || String(value || '')
+    }
+
+    async function prepareFolder(folder, t) {
+      if (!folder) return
+      try {
+        const opts = { mode: 'readwrite' }
+        const state = await folder.queryPermission(opts)
+        if (state === 'granted') return
+        if (state === 'prompt' && await folder.requestPermission(opts) === 'granted') return
+      } catch {}
+      throw new Error(t('folderError'))
+    }
+
+    async function saveBlob(blob, name, folder) {
+      if (folder) {
+        // Avoid replacing an earlier export, including repeated clicks in one dialog.
+        for (let i = 0; i < 1000; i++) {
+          const candidate = i ? name.replace(/\.[^.]+$/, ` (${i})$&`) : name
+          try {
+            await folder.getFileHandle(candidate)
+            continue
+          } catch (error) {
+            if (error.name !== 'NotFoundError') throw error
+          }
+          const file = await folder.getFileHandle(candidate, { create: true })
+          const stream = await file.createWritable()
+          await blob.stream().pipeTo(stream)
+          return
+        }
+        throw new Error('No available export filename')
+      }
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
@@ -648,6 +773,35 @@ window.__ModuleLoader__.load({
       anchor.rel = 'noopener'
       anchor.click()
       setTimeout(() => URL.revokeObjectURL(url), 8000)
+    }
+
+    // Ask the plugin's Host to write the finished blob into the directory the
+    // user picked in the native dialog. The Host keeps the original name unless
+    // it already exists, then it picks "name (1).ext" instead of overwriting.
+    async function saveBlobToHost(blob, name, dir) {
+      let response
+      try {
+        response = await fetch(WRITE_ROUTE + '?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(name), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: blob,
+        })
+      } catch (error) {
+        throw new Error('folder network error: ' + (error && error.name ? error.name : 'unknown'))
+      }
+      let result = null
+      try { result = await response.json() } catch {}
+      if (!response.ok || !result || result.ok !== true) {
+        throw new Error('folder write failed: ' + ((result && result.error) || 'HTTP ' + response.status))
+      }
+      return result.value
+    }
+
+    function errorBrief(error) {
+      if (!error) return ''
+      const detail = error.message ? String(error.message) : error.name ? String(error.name) : ''
+      return detail ? ' (' + detail.slice(0, 90) + ')' : ''
     }
 
     function canvasToBlob(canvas) {
@@ -1013,15 +1167,394 @@ window.__ModuleLoader__.load({
       return value + '…'
     }
 
-    function displayWidth(text) {
-      let width = 0
-      for (const cp of Array.from(text)) width += /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/u.test(cp) ? 2 : 1
-      return width
+    // PNG tables are laid out in CSS pixels with the very fonts the canvas
+    // draws, not with an estimated "full-width = 2 columns" ruler.
+    const TABLE_STYLE = {
+      size: 13,
+      lineHeight: 24,
+      headLineHeight: 25,
+      padX: 12,
+      minCol: 76,
+      cardPad: 15,
+      headFont: '600 13px ' + SANS,
+      bodyFont: '400 13px ' + SANS,
+      cardLabelFont: '600 11.5px ' + SANS,
+      cardValueFont: '400 13.5px ' + SANS,
+      cardTitleFont: '600 15px ' + SANS,
+      cardEyebrowFont: '600 11.5px ' + SANS,
     }
 
-    const CANVAS = { W: 880, MARGIN: 22, PAD: 44, SCALE: 2, LIMIT: 7800, FOOT: 54 }
+    function tableText(value) {
+      return String(value == null ? '' : value).replace(/\r\n?/g, '\n')
+    }
+
+    function tableLongestLineWidth(value, font) {
+      let widest = 0
+      for (const line of tableText(value).split('\n')) {
+        widest = Math.max(widest, measureText(line, font))
+      }
+      return widest
+    }
+
+    // Greedy pixel wrapping: CJK may break between ideographs, Latin words
+    // stay together when they fit, and any overlong token is split by
+    // grapheme clusters (including joined emoji) rather than UTF-16 units.
+    const tableSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null
+    function tableWrapText(value, font, maxWidth) {
+      const limit = Math.max(1, maxWidth)
+      const output = []
+      for (const paragraph of tableText(value).split('\n')) {
+        if (!paragraph) {
+          output.push('')
+          continue
+        }
+        const tokens = []
+        let word = ''
+        const flushWord = () => {
+          if (word) tokens.push({ text: word, space: false })
+          word = ''
+        }
+        for (const cp of Array.from(paragraph)) {
+          if (/\s/u.test(cp)) {
+            flushWord()
+            const last = tokens[tokens.length - 1]
+            if (last && last.space) last.text += cp
+            else tokens.push({ text: cp, space: true })
+          } else if (/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/u.test(cp)) {
+            flushWord()
+            tokens.push({ text: cp, space: false })
+          } else {
+            word += cp
+          }
+        }
+        flushWord()
+        let line = ''
+        let used = 0
+        const flushLine = () => {
+          output.push(line.replace(/[ \t]+$/u, ''))
+          line = ''
+          used = 0
+        }
+        for (const token of tokens) {
+          if (token.space) {
+            if (!line) continue
+            const w = measureText(token.text, font)
+            if (used + w <= limit + 0.001) {
+              line += token.text
+              used += w
+            } else {
+              flushLine()
+            }
+            continue
+          }
+          const w = measureText(token.text, font)
+          if (used + w <= limit + 0.001 && measureText(line + token.text, font) <= limit) {
+            line += token.text
+            used += w
+            continue
+          }
+          if (line) {
+            // Move the preceding ideograph with punctuation only if both fit.
+            const pair = /[\u3400-\u9fff（【《「『“‘]$/u.exec(line.trimEnd())
+            if (pair && (/^[，。！？、；：）】》」』”’…]/u.test(token.text) || /[（【《「『“‘]/u.test(pair[0])) &&
+                pair.index > 0 && measureText(pair[0] + token.text, font) <= limit) {
+              const rest = line.slice(pair.index) + token.text
+              if (measureText(rest, font) <= limit) {
+                line = line.slice(0, pair.index)
+                flushLine()
+                line = rest
+                used = measureText(line, font)
+                continue
+              }
+            }
+            flushLine()
+          }
+          if (w <= limit + 0.001) {
+            line = token.text
+            used = w
+            continue
+          }
+          for (const part of tableSegmenter ? tableSegmenter.segment(token.text) : token.text) {
+            const cp = tableSegmenter ? part.segment : part
+            if (line && measureText(line + cp, font) > limit) flushLine()
+            line += cp
+            used = measureText(line, font)
+          }
+        }
+        if (line) flushLine()
+      }
+      return output.length ? output : ['']
+    }
+
+    function tableColumnDesire(matrix, index) {
+      let widest = 0
+      for (let r = 0; r < matrix.length; r += 1) {
+        const font = r === 0 ? TABLE_STYLE.headFont : TABLE_STYLE.bodyFont
+        widest = Math.max(widest, tableLongestLineWidth(matrix[r][index], font))
+      }
+      return Math.max(TABLE_STYLE.minCol, Math.ceil(widest + TABLE_STYLE.padX * 2))
+    }
+
+    // Max-min fair column widths. Narrow/short columns get their natural
+    // width first; remaining width is shared by wide text columns. Any
+    // positive spare width then stretches columns proportionally so the
+    // table reads as one aligned block instead of a ragged console dump.
+    function tableAllocateWidths(matrix, indices, totalWidth) {
+      const count = indices.length
+      if (!count || totalWidth <= 0) return []
+      const pad = TABLE_STYLE.padX
+      const desired = indices.map((index) => tableColumnDesire(matrix, index))
+      const minWidth = Math.min(TABLE_STYLE.minCol, totalWidth / count)
+      const sorted = desired.slice().sort((a, b) => a - b)
+      let level = minWidth
+      let remaining = totalWidth - minWidth * count
+      for (let i = 0; i < sorted.length; i += 1) {
+        const gap = Math.max(minWidth, sorted[i]) - level
+        if (gap <= 0) continue
+        const cost = gap * (count - i)
+        if (cost <= remaining + 0.001) {
+          level += gap
+          remaining -= cost
+        } else {
+          level += remaining / (count - i)
+          remaining = 0
+          break
+        }
+      }
+      const widths = desired.map((want) => Math.min(want, Math.max(minWidth, level)))
+      const spare = totalWidth - widths.reduce((sum, width) => sum + width, 0)
+      if (spare > 0.001) {
+        const weights = desired.map((want) => Math.max(1, want - pad * 2))
+        const weightSum = weights.reduce((sum, weight) => sum + weight, 0)
+        widths.forEach((width, i) => {
+          widths[i] = width + (spare * weights[i]) / weightSum
+        })
+      }
+      return widths
+    }
+
+    function tableCellPadding(width) {
+      return Math.min(TABLE_STYLE.padX, Math.max(4, (width - 16) / 2))
+    }
+
+    function tableBands(options) {
+      return options.bg
+        ? { head: 'rgba(15,23,42,0.07)', even: 'rgba(255,255,255,0.52)', odd: 'rgba(255,255,255,0.14)' }
+        : { head: '#eaf0f8', even: '#ffffff', odd: '#f6f8fc' }
+    }
+
+    function tablePushTabular(push, makeBox, matrix, indices, widths, options, bands) {
+      const tableWidth = widths.reduce((sum, width) => sum + width, 0)
+      const offsets = []
+      widths.reduce((x, width, i) => {
+        offsets[i] = x
+        return x + width
+      }, 0)
+      const headerCells = indices.map((index, i) => {
+        const pad = tableCellPadding(widths[i])
+        return {
+          pad,
+          x: offsets[i] + pad,
+          lines: tableWrapText(matrix[0][index], TABLE_STYLE.headFont, Math.max(1, widths[i] - pad * 2)),
+        }
+      })
+      const headerCount = Math.max(1, ...headerCells.map((cell) => cell.lines.length))
+      const headerHeight = headerCount === 1 ? 40 : TABLE_STYLE.headLineHeight
+      const headerBg = makeBox(bands.head, null, options.x, tableWidth)
+      const headerKey = {}
+      const headerLines = []
+      for (let lineNo = 0; lineNo < headerCount; lineNo += 1) {
+        const segs = []
+        for (const cell of headerCells) {
+          const text = cell.lines[lineNo]
+          if (!text) continue
+          segs.push({
+            text,
+            font: TABLE_STYLE.headFont,
+            fill: CF.head,
+            w: measureText(text, TABLE_STYLE.headFont),
+            size: TABLE_STYLE.size,
+            x: cell.x,
+          })
+        }
+        const line = { h: headerHeight, segs, size: TABLE_STYLE.size, x0: options.x, bg: headerBg, rowKey: headerKey, isHeader: true }
+        push(line)
+        headerLines.push(line)
+      }
+      for (let r = 1; r < matrix.length; r += 1) {
+        const cells = indices.map((index, i) => {
+          const pad = tableCellPadding(widths[i])
+          return {
+            pad,
+            x: offsets[i] + pad,
+            lines: tableWrapText(matrix[r][index], TABLE_STYLE.bodyFont, Math.max(1, widths[i] - pad * 2)),
+          }
+        })
+        const lineCount = Math.max(1, ...cells.map((cell) => cell.lines.length))
+        const height = lineCount === 1 ? 38 : TABLE_STYLE.lineHeight
+        const rowBg = makeBox(bands[(r - 1) % 2 === 0 ? 'even' : 'odd'], null, options.x, tableWidth)
+        const rowKey = {}
+        for (let lineNo = 0; lineNo < lineCount; lineNo += 1) {
+          const segs = []
+          for (const cell of cells) {
+            const text = cell.lines[lineNo]
+            if (!text) continue
+            segs.push({
+              text,
+              font: TABLE_STYLE.bodyFont,
+              fill: CF.text,
+              w: measureText(text, TABLE_STYLE.bodyFont),
+              size: TABLE_STYLE.size,
+              x: cell.x,
+            })
+          }
+          push({
+            h: height,
+            segs,
+            size: TABLE_STYLE.size,
+            x0: options.x,
+            bg: rowBg,
+            rowKey,
+            repeat: headerLines,
+          })
+        }
+      }
+    }
+
+    function tablePickTitleColumn(matrix, columns) {
+      let best = 0
+      let bestScore = -1
+      for (let c = 0; c < columns; c += 1) {
+        let nonEmpty = 0
+        let suitable = 0
+        for (let r = 1; r < matrix.length; r += 1) {
+          const value = matrix[r][c].trim()
+          if (!value) continue
+          nonEmpty += 1
+          const length = Array.from(value).length
+          if (/[\p{L}]/u.test(value) && !value.includes('\n') && length <= 36 && measureText(value, TABLE_STYLE.cardTitleFont) <= 340) suitable += 1
+        }
+        const score = nonEmpty ? suitable / nonEmpty : 0
+        if (score > bestScore) {
+          best = c
+          bestScore = score
+        }
+      }
+      return best
+    }
+
+    function tablePushCards(push, makeBox, matrix, columns, options) {
+      const titleColumn = tablePickTitleColumn(matrix, columns)
+      const nested = Boolean(options.bg)
+      const fills = nested
+        ? ['rgba(255,255,255,0.64)', 'rgba(255,255,255,0.30)']
+        : ['#f5f8fd', '#edf2fa']
+      const pad = Math.min(TABLE_STYLE.cardPad, Math.max(7, options.width * 0.045))
+      const innerWidth = Math.max(1, options.width - pad * 2)
+      const fieldColumns = []
+      for (let c = 0; c < columns; c += 1) if (c !== titleColumn) fieldColumns.push(c)
+      const widestLabel = fieldColumns.reduce((max, c) => Math.max(max, tableLongestLineWidth(matrix[0][c], TABLE_STYLE.cardLabelFont)), 0)
+      const labelWidth = widestLabel > 0 ? Math.min(Math.ceil(widestLabel) + 1, Math.max(1, innerWidth * 0.32)) : 0
+      const labelGap = labelWidth > 0 ? Math.min(12, Math.max(6, innerWidth * 0.04)) : 0
+      const valueWidth = Math.max(1, innerWidth - labelWidth - labelGap)
+      const valueX = pad + labelWidth + labelGap
+      for (let r = 1; r < matrix.length; r += 1) {
+        const row = matrix[r]
+        const rowKey = {}
+        const bg = makeBox(fills[(r - 1) % 2], null, options.x, options.width)
+        const add = (height, segs, size) => {
+          push({ h: height, segs: segs || [], size: size || 0, x0: options.x, bg, rowKey })
+        }
+        add(10)
+        const eyebrow = matrix[0][titleColumn].trim()
+        if (eyebrow) {
+          for (const text of tableWrapText(eyebrow, TABLE_STYLE.cardEyebrowFont, innerWidth)) {
+            if (!text) continue
+            add(18, [{ text, font: TABLE_STYLE.cardEyebrowFont, fill: CF.brand, w: measureText(text, TABLE_STYLE.cardEyebrowFont), size: 11.5, x: pad }], 11.5)
+          }
+        }
+        const title = row[titleColumn].trim()
+        if (title) {
+          for (const text of tableWrapText(title, TABLE_STYLE.cardTitleFont, innerWidth)) {
+            if (!text) continue
+            add(25, [{ text, font: TABLE_STYLE.cardTitleFont, fill: CF.head, w: measureText(text, TABLE_STYLE.cardTitleFont), size: 15, x: pad }], 15)
+          }
+        }
+        if (fieldColumns.length) add(8)
+        for (const c of fieldColumns) {
+          const labelLines = labelWidth > 0 ? tableWrapText(matrix[0][c], TABLE_STYLE.cardLabelFont, labelWidth) : []
+          const valueLines = tableWrapText(row[c], TABLE_STYLE.cardValueFont, valueWidth)
+          const count = Math.max(labelWidth > 0 ? labelLines.length : 0, valueLines.length)
+          for (let i = 0; i < count; i += 1) {
+            const segs = []
+            if (labelWidth > 0 && labelLines[i]) {
+              const text = labelLines[i]
+              segs.push({ text, font: TABLE_STYLE.cardLabelFont, fill: CF.sub, w: measureText(text, TABLE_STYLE.cardLabelFont), size: 11.5, x: pad })
+            }
+            if (valueLines[i]) {
+              const text = valueLines[i]
+              segs.push({ text, font: TABLE_STYLE.cardValueFont, fill: CF.text, w: measureText(text, TABLE_STYLE.cardValueFont), size: 13.5, x: valueX })
+            }
+            add(22, segs, 13.5)
+          }
+        }
+        add(10)
+      }
+    }
+
+    function tableCanvasLayout(doc, block, options, push, makeBox) {
+      const width = Math.max(1, options.width)
+      const header = Array.isArray(block.header) ? block.header.map(tableText) : []
+      const rows = Array.isArray(block.rows) ? block.rows.map((row) => (Array.isArray(row) ? row.map(tableText) : [])) : []
+      const columns = rows.reduce((n, row) => Math.max(n, row.length), header.length)
+      if (!columns) return
+      while (header.length < columns) header.push('')
+      const matrix = [header, ...rows.map((row) => {
+        const copy = row.slice(0, columns)
+        while (copy.length < columns) copy.push('')
+        return copy
+      })]
+      const mode = ['auto', 'standard', 'wide', 'cards'].includes(doc.tableMode) ? doc.tableMode : 'auto'
+      const numericGroup = Math.floor(Number(doc.groupSize))
+      const groupSetting = Number.isFinite(numericGroup) && numericGroup > 0 ? numericGroup : 0
+      const dataColumns = Math.max(0, columns - 1)
+      const preferCards = mode === 'auto' && !groupSetting && width < 520 && columns >= 6 &&
+        rows.some(row => row.some(cell => tableLongestLineWidth(cell, TABLE_STYLE.bodyFont) > width * 0.8))
+      if (rows.length && (mode === 'cards' || preferCards)) {
+        tablePushCards(push, makeBox, matrix, columns, options)
+        return
+      }
+      const directLimit = mode === 'wide' ? Math.max(2, Math.floor(width / TABLE_STYLE.minCol)) : Math.max(3, Math.min(6, Math.floor(width / 112)))
+      const safeCount = Math.max(1, Math.floor(width / TABLE_STYLE.minCol) - 1)
+      let groupSize = Math.min(groupSetting, safeCount)
+      if (!groupSize && columns > directLimit) {
+        const natural = tableColumnDesire(matrix, 0)
+        const keyLimit = Math.min(natural, Math.max(TABLE_STYLE.minCol, width * 0.42))
+        const target = width < 520 ? 132 : 156
+        groupSize = Math.max(1, Math.min(dataColumns, Math.floor((width - keyLimit) / target)))
+      }
+      if (!groupSize || groupSize >= dataColumns) {
+        const indices = header.map((_, index) => index)
+        tablePushTabular(push, makeBox, matrix, indices, tableAllocateWidths(matrix, indices, width), options, tableBands(options))
+        return
+      }
+      const natural = tableColumnDesire(matrix, 0)
+      const keyWidth = Math.min(natural, width * 0.42, Math.max(width / (groupSize + 1), width - groupSize * TABLE_STYLE.minCol))
+      const bands = tableBands(options)
+      for (let start = 1; start < columns; start += groupSize) {
+        const dataIndices = []
+        for (let c = start; c < Math.min(columns, start + groupSize); c += 1) dataIndices.push(c)
+        const indices = [0, ...dataIndices]
+        const widths = [keyWidth, ...tableAllocateWidths(matrix, dataIndices, width - keyWidth)]
+        tablePushTabular(push, makeBox, matrix, indices, widths, options, bands)
+      }
+    }
+
+    const DESKTOP = { W: 880, MARGIN: 22, PAD: 44, SCALE: 2, LIMIT: 7800, FOOT: 54 }
+    const PHONE = { W: 390, MARGIN: 5, PAD: 18, SCALE: 3, LIMIT: 4000, FOOT: 54 }
 
     function buildCanvasLines(doc) {
+      const CANVAS = doc.canvas
       const t = doc.t
       const L = CANVAS.PAD
       const CW = CANVAS.W - CANVAS.PAD * 2
@@ -1131,34 +1664,7 @@ window.__ModuleLoader__.load({
               })
             }
           } else if (block.type === 'table') {
-            const table = [block.header, ...block.rows]
-            const columns = Math.max(...table.map((row) => row.length))
-            const widths = []
-            for (let c = 0; c < columns; c += 1) {
-              widths[c] = Math.min(28, Math.max(...table.map((row) => displayWidth(row[c] || ''))))
-            }
-            const headerBand = options.bg ? options.bg : makeBox(CF.codeBg, null, options.x, options.width)
-            table.forEach((row, rowIndex) => {
-              const band = rowIndex === 0 ? headerBand : options.bg
-              if (rowIndex === 0 && !options.bg) spacer(4, band)
-              const cells = []
-              for (let c = 0; c < columns; c += 1) {
-                const text = row[c] || ''
-                const width = widths[c]
-                const cellText = displayWidth(text) > width ? truncate(text, width) : text
-                cells.push(cellText + ' '.repeat(Math.max(0, width - displayWidth(cellText))))
-              }
-              const text = cells.join('  ')
-              const font = rowIndex === 0 ? '600 12px ' + MONO : '400 12px ' + MONO
-              push({
-                h: 18,
-                segs: [{ text, font, fill: rowIndex === 0 ? CF.head : CF.sub, w: measureText(text, font), size: 12, x: 0 }],
-                size: 12,
-                x0: options.x + 6,
-                bg: band,
-              })
-              if (rowIndex === table.length - 1 && !options.bg) spacer(4, band)
-            })
+            tableCanvasLayout(doc, block, options, push, makeBox)
           } else if (block.type === 'hr') {
             push({ h: 18, segs: [], size: 0, rule: true })
           }
@@ -1175,8 +1681,8 @@ window.__ModuleLoader__.load({
           markdown(parseBlocks(entry.text), {
             x: L + 16,
             width: CW - 32,
-            size: 15,
-            lineHeight: 25,
+            size: CANVAS.SCALE === PHONE.SCALE ? 17 : 15,
+            lineHeight: CANVAS.SCALE === PHONE.SCALE ? 29 : 25,
             color: CF.text,
             bg: box,
           })
@@ -1212,8 +1718,8 @@ window.__ModuleLoader__.load({
             markdown(parseBlocks(entry.text), {
               x: L,
               width: CW,
-              size: 15,
-              lineHeight: 26,
+              size: CANVAS.SCALE === PHONE.SCALE ? 17 : 15,
+              lineHeight: CANVAS.SCALE === PHONE.SCALE ? 29 : 26,
               color: CF.text,
             })
           }
@@ -1279,6 +1785,7 @@ window.__ModuleLoader__.load({
     }
 
     function drawHeader(ctx, doc, pageInfo) {
+      const CANVAS = doc.canvas
       const t = doc.t
       const L = CANVAS.PAD
       const R = CANVAS.W - CANVAS.PAD
@@ -1339,6 +1846,7 @@ window.__ModuleLoader__.load({
     }
 
     function drawFooter(ctx, doc, pageInfo) {
+      const CANVAS = doc.canvas
       const t = doc.t
       const L = CANVAS.PAD
       const R = CANVAS.W - CANVAS.PAD
@@ -1367,6 +1875,32 @@ window.__ModuleLoader__.load({
     }
 
     function layoutPages(doc) {
+      if (doc.tableMode === 'wide' || doc.longImage) {
+        const base = doc.canvas
+        let W = base.W
+        if (doc.tableMode === 'wide') {
+          const scan = blocks => {
+            for (const b of blocks) {
+              if (b.blocks) scan(b.blocks)
+              if (b.type !== 'table') continue
+              const cols = b.rows.reduce((n, r) => Math.max(n, r.length), b.header.length)
+              const matrix = [b.header, ...b.rows]
+              const key = tableColumnDesire(matrix, 0)
+              const step = doc.groupSize || cols
+              for (let start = 1; start < Math.max(cols, 2); start += step) {
+                let desired = key
+                for (let c = start; c < Math.min(cols, start + step); c++) desired += tableColumnDesire(matrix, c)
+                W = Math.max(W, Math.min(base.SCALE === 3 ? 1200 : 1600, 2 * base.PAD + 32 + desired))
+              }
+            }
+          }
+          for (const entry of doc.entries) for (const text of [entry.text, entry.reasoning]) if (text) scan(parseBlocks(text))
+        }
+        const SCALE = base.SCALE
+        const LIMIT = Math.floor(Math.min(doc.longImage ? 30000 / SCALE : base.LIMIT, 40000000 / (W * SCALE * SCALE)))
+        doc.canvas = { ...base, W, LIMIT }
+      }
+      const CANVAS = doc.canvas
       const CW = CANVAS.W - CANVAS.PAD * 2
       const titleRuns = parseInline(doc.title).map((run) => ({ ...run, bold: true }))
       doc.__titleLines = wrapRuns(titleRuns, CW, { size: 21, lineHeight: 30, color: CF.head })
@@ -1377,15 +1911,40 @@ window.__ModuleLoader__.load({
       const pages = []
       let page = { first: true, lines: [], end: head1 }
       let y = head1
+      const bottom = CANVAS.LIMIT - CANVAS.FOOT
+      const capacity = bottom - head2
+      const add = line => {
+        page.lines.push({ line, y })
+        y += line.h
+      }
+      const height = group => group.reduce((sum, line) => sum + line.h, 0)
+      const groups = []
       for (const line of lines) {
-        if (y + line.h > CANVAS.LIMIT - CANVAS.FOOT && page.lines.length) {
+        const last = groups.at(-1)
+        if (line.rowKey && last && last[0].rowKey === line.rowKey) last.push(line)
+        else groups.push([line])
+      }
+      function turn(repeat, needed) {
           page.end = y
           pages.push(page)
           page = { first: false, lines: [], end: head2 }
           y = head2
+          if (height(repeat) + needed <= capacity) repeat.forEach(add)
+      }
+      for (const [i, group] of groups.entries()) {
+        const first = group[0]
+        const repeat = doc.repeatHeader === false ? [] : first.repeat || []
+        const next = groups[i + 1]
+        let needed = height(group)
+        if (first.isHeader && next?.[0].repeat) {
+          needed += needed + height(next) <= capacity ? height(next) : next[0].h
         }
-        page.lines.push({ line, y })
-        y += line.h
+        // Prefer whole rows. Only a row taller than a fresh sheet flows line by line.
+        if (needed + height(repeat) <= capacity && y + needed > bottom && page.lines.length) turn(repeat, needed)
+        for (const line of group) {
+          if (y + line.h > bottom && page.lines.length) turn(repeat, line.h)
+          add(line)
+        }
       }
       page.end = y
       pages.push(page)
@@ -1398,6 +1957,7 @@ window.__ModuleLoader__.load({
     }
 
     function renderPage(doc, info) {
+      const CANVAS = doc.canvas
       const L = CANVAS.PAD
       const R = CANVAS.W - CANVAS.PAD
       const CW = R - L
@@ -1503,8 +2063,27 @@ window.__ModuleLoader__.load({
       return truncate(text, 160) || t('noArgs')
     }
 
+    function ImagePreview({ snapshot, t, close }) {
+      const [requested, setIndex] = useState(0)
+      const container = useRef(null)
+      const { pages, doc } = snapshot
+      const index = Math.min(requested, pages.length - 1)
+      useEffect(() => {
+        const node = container.current
+        const canvas = renderPage(doc, pages[index])
+        node.replaceChildren(canvas)
+        node.scrollTop = 0
+        return () => { canvas.width = 0; canvas.remove() }
+      }, [index, snapshot])
+      const button = (label, action, disabled) => h('button', { type: 'button', className: 'dss-mini', onClick: action, disabled }, t(label))
+      return h('div', { className: 'dss-png' },
+        h('div', { className: 'dss-pre-head' }, button('backHtml', close), button('prev', () => setIndex(index - 1), !index),
+          t('page', { i: index + 1, n: pages.length }), button('next', () => setIndex(index + 1), index === pages.length - 1)),
+        h('div', { ref: container, className: 'dss-pre-body' }))
+    }
+
     function SharePanel(props) {
-      const { t, sessionId, useChat, useSessions, close } = props
+      const { t, sessionId, useChat, useSessions, close, pickFolder } = props
       const title = useSessions ? useSessions((state) => (state.byId[sessionId] || {}).displayTitle) : ''
       const order = useChat ? useChat((state) => state.order) : undefined
       const nodes = useChat ? useChat((state) => state.nodes) : undefined
@@ -1513,9 +2092,84 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useState(null)
       const [includeReasoning, setIncludeReasoning] = useState(false)
       const [showTime, setShowTime] = useState(true)
+      const [mobile, setMobile] = useState(false)
+      const [tableMode, setMode] = useState('auto')
+      const [groupSize, setGroup] = useState(0)
+      const [longImage, setLong] = useState(false)
+      const [repeatHeader, setRepeat] = useState(true)
+      const [snapshot, setSnapshot] = useState(null)
+      const nativeFolder = typeof pickFolder === 'function'
+      const supportsFolder = nativeFolder || typeof window.showDirectoryPicker === 'function'
+      const [folder, setFolder] = useState(null)
+      const [folderPath, setFolderPath] = useState('')
+      const [loading, setLoading] = useState(supportsFolder)
       const [busy, setBusy] = useState(false)
       const [status, setStatus] = useState({ text: '', tone: '' })
       const dialogRef = useRef(null)
+
+      useEffect(() => {
+        if (!supportsFolder) return
+        const restore = nativeFolder
+          ? folderPreference(undefined, 'folderPath').then((value) => setFolderPath(typeof value === 'string' ? value : ''))
+          : folderPreference().then(setFolder)
+        restore.catch(() => setStatus({ text: t('restoreFailed'), tone: 'bad' }))
+          .finally(() => setLoading(false))
+      }, [])
+
+      const [choosing, setChoosing] = useState(false)
+      const authorize = async () => {
+        setChoosing(true)
+        try {
+          await prepareFolder(folder, t)
+          setStatus({ text: t('ready'), tone: 'ok' })
+        } catch {
+          setStatus({ text: t('needAccess'), tone: 'bad' })
+        } finally { setChoosing(false) }
+      }
+      const changeFolder = async (reset) => {
+        setChoosing(true)
+        try {
+          setStatus({ text: '', tone: '' })
+          if (nativeFolder) {
+            if (reset) {
+              setFolderPath('')
+              try {
+                await folderPreference(null, 'folderPath')
+              } catch (error) {
+                setStatus({ text: t('resetFailed') + ' (' + error.name + ')', tone: 'bad' })
+              }
+              return
+            }
+            const picked = await pickFolder()
+            if (!picked) return
+            setFolderPath(picked)
+            try {
+              await folderPreference(picked, 'folderPath')
+              setStatus({ text: t('folderSaved'), tone: 'ok' })
+            } catch (error) {
+              setStatus({ text: t('temporary') + ' (' + error.name + ')', tone: 'bad' })
+            }
+            return
+          }
+          const next = reset ? null : await window.showDirectoryPicker({ mode: 'readwrite', id: 'share-card' })
+          setFolder(next)
+          try {
+            await folderPreference(next)
+            let ready = false
+            if (next?.queryPermission) {
+              try { ready = await next.queryPermission({ mode: 'readwrite' }) === 'granted' } catch {}
+            }
+            setStatus({ text: reset ? '' : t(ready ? 'ready' : 'folderSelected'), tone: ready ? 'ok' : '' })
+          } catch (error) {
+            setStatus({ text: t(reset ? 'resetFailed' : 'temporary') + ' (' + error.name + ')', tone: 'bad' })
+          }
+        } catch (error) {
+          if (error.name === 'AbortError') setStatus({ text: '', tone: '' })
+          else setStatus({ text: t('pickFailed') + ' (' + error.name + ')', tone: 'bad' })
+        } finally {
+          setChoosing(false)
+        }
+      }
 
       useEffect(() => {
         const element = dialogRef.current
@@ -1554,7 +2208,21 @@ window.__ModuleLoader__.load({
         [items, selection, includeReasoning, showTime, title, t]
       )
       const docHtml = useMemo(() => renderDocHtml(previewDoc(model)), [model])
+      const imageDoc = { ...model, canvas: mobile ? PHONE : DESKTOP, tableMode, groupSize, longImage, repeatHeader }
+      useEffect(() => {
+        if (!snapshot) return
+        try { setSnapshot({ doc: imageDoc, pages: layoutPages(imageDoc) }) }
+        catch (error) { setSnapshot(null); setStatus({ text: t('statusPngFail') + errorBrief(error), tone: 'bad' }) }
+      }, [model, mobile, tableMode, groupSize, longImage, repeatHeader])
+      const previewImage = () => {
+        try { setSnapshot({ doc: imageDoc, pages: layoutPages(imageDoc) }) }
+        catch (error) { setStatus({ text: t('statusPngFail') + errorBrief(error), tone: 'bad' }) }
+      }
       const fileBase = useMemo(() => safeFileName(title || t('untitled')) + '-' + stamp(new Date()), [title, t])
+      const folderTarget = nativeFolder ? folderPath : folder
+      const folderLabel = nativeFolder ? folderBaseName(folderPath) : folder ? folder.name : ''
+      const writeBlob = (blob, name) =>
+        nativeFolder && folderPath ? saveBlobToHost(blob, name, folderPath) : saveBlob(blob, name, nativeFolder ? null : folder)
 
       const toggle = (id) => {
         const next = new Set(selection)
@@ -1580,13 +2248,17 @@ window.__ModuleLoader__.load({
         }
         setBusy(true)
         try {
+          if (!nativeFolder && folder && await folder.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+            setStatus({ text: t('needAccess'), tone: 'bad' })
+            return
+          }
           await nextPaint()
           const html = buildHtmlFile(model, t)
-          saveBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), fileBase + '.html')
+          await writeBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), fileBase + '.html')
           setStatus({ text: t('statusHtml'), tone: 'ok' })
         } catch (error) {
           console.error('[dsh-share-chat-card] html export failed', error)
-          setStatus({ text: t('statusHtmlFail'), tone: 'bad' })
+          setStatus({ text: t(folderTarget ? 'folderError' : 'statusHtmlFail') + errorBrief(error), tone: 'bad' })
         } finally {
           setBusy(false)
         }
@@ -1600,20 +2272,24 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setStatus({ text: t('busy'), tone: '' })
         try {
+          if (!nativeFolder && folder && await folder.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+            setStatus({ text: t('needAccess'), tone: 'bad' })
+            return
+          }
           await nextPaint()
-          const pages = layoutPages(model)
+          const pages = layoutPages(imageDoc)
           for (let index = 0; index < pages.length; index += 1) {
             setStatus({ text: t('busyPage', { i: index + 1, n: pages.length }), tone: '' })
-            const canvas = renderPage(model, pages[index])
+            const canvas = renderPage(imageDoc, pages[index])
             const blob = await canvasToBlob(canvas)
             const suffix = pages.length > 1 ? '-' + String(index + 1).padStart(2, '0') : ''
-            saveBlob(blob, fileBase + suffix + '.png')
+            await writeBlob(blob, fileBase + suffix + '.png')
             if (index + 1 < pages.length) await delay(240)
           }
           setStatus({ text: t('statusPng', { n: pages.length }), tone: 'ok' })
         } catch (error) {
           console.error('[dsh-share-chat-card] png export failed', error)
-          setStatus({ text: t('statusPngFail'), tone: 'bad' })
+          setStatus({ text: t(folderTarget ? 'folderError' : 'statusPngFail') + errorBrief(error), tone: 'bad' })
         } finally {
           setBusy(false)
         }
@@ -1632,8 +2308,8 @@ window.__ModuleLoader__.load({
         setStatus({ text: t('busy'), tone: '' })
         try {
           await nextPaint()
-          const pages = layoutPages(model)
-          const blob = await canvasToBlob(renderPage(model, pages[0]))
+          const pages = layoutPages(imageDoc)
+          const blob = await canvasToBlob(renderPage(imageDoc, pages[0]))
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
           setStatus({ text: pages.length > 1 ? t('statusCopyMulti') : t('statusCopied'), tone: 'ok' })
         } catch (error) {
@@ -1683,7 +2359,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dss-body' },
-            h(
+            snapshot ? h(ImagePreview, { snapshot, t, close: () => setSnapshot(null) }) : h(
               'div',
               { className: 'dss-side' },
               h(
@@ -1716,12 +2392,32 @@ window.__ModuleLoader__.load({
                   : h('div', { className: 'dss-empty' }, t('emptyList'))
               )
             ),
-            h(
+            !snapshot && h(
               'div',
               { className: 'dss-pre' },
-              h('div', { className: 'dss-pre-head' }, h('span', null, t('preview')), h('span', null, 'PNG / HTML')),
+              h('div', { className: 'dss-pre-head' }, h('span', null, t('preview')), h('span', null, 'HTML')),
               h('div', { className: 'dss-pre-body' }, h('div', { className: 'dss-pre-doc' }, h('div', { dangerouslySetInnerHTML: { __html: docHtml } })))
             )
+          ),
+          h('div', { className: 'dss-tools-row', style: { paddingTop: 8, alignItems: 'center' } },
+            h('label', { className: 'dss-check' }, t('layout'), h('select', { className: 'dss-mini', value: tableMode, disabled: busy, onChange: e => setMode(e.target.value) },
+              ...['auto','standard','wide','cards'].map(key => h('option', { key, value: key }, t(key))))),
+            tableMode !== 'cards' && h('label', { className: 'dss-check' }, t('group'), h('select', { className: 'dss-mini', value: groupSize, disabled: busy, onChange: e => setGroup(Number(e.target.value)) },
+              ...[0,1,2,3,4,5,6].map(n => h('option', { key: n, value: n }, n || t('automatic'))))),
+            tableMode !== 'cards' && h('label', { className: 'dss-check' }, h('input', { type: 'checkbox', checked: repeatHeader, disabled: busy, onChange: e => setRepeat(e.target.checked) }), t('repeat')),
+            h('label', { className: 'dss-check' }, h('input', { type: 'checkbox', checked: longImage, disabled: busy, onChange: e => setLong(e.target.checked) }), t('long')),
+            h('button', { type: 'button', className: 'dss-mini', disabled: busy || !model.entries.length, onClick: snapshot ? () => setSnapshot(null) : previewImage }, t(snapshot ? 'backHtml' : 'inspectPng'))),
+          h(
+            'div',
+            { className: 'dss-tools-row', style: { alignItems: 'center' } },
+            h('label', { className: 'dss-check' },
+              h('input', { type: 'checkbox', checked: mobile, disabled: busy, onChange: e => setMobile(e.target.checked) }), t('mobile')),
+            supportsFolder && h('button', { className: 'dss-mini', type: 'button', disabled: busy || loading || choosing,
+              title: nativeFolder ? (folderPath || undefined) : undefined,
+              style: { maxWidth: '65%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+              onClick: () => changeFolder(false) }, t('folder') + (folderLabel ? ': ' + folderLabel : '')),
+            !nativeFolder && folder && h('button', { className: 'dss-mini', type: 'button', disabled: busy || choosing, onClick: authorize }, t('authorize')),
+            supportsFolder && h('button', { className: 'dss-mini', type: 'button', disabled: busy || loading || choosing, onClick: () => changeFolder(true) }, t('resetFolder'))
           ),
           h(
             'div',
@@ -1747,8 +2443,8 @@ window.__ModuleLoader__.load({
               { className: 'dss-actions' },
               status.text ? h('span', { className: 'dss-status', 'data-tone': status.tone }, status.text) : null,
               h('button', { className: 'dss-btn', type: 'button', disabled: busy, onClick: copyPng }, t('copyPng')),
-              h('button', { className: 'dss-btn', type: 'button', disabled: busy, onClick: exportHtml }, t('exportHtml')),
-              h('button', { className: 'dss-btn', 'data-kind': 'primary', type: 'button', disabled: busy, onClick: exportPng }, t('exportPng'))
+              h('button', { className: 'dss-btn', type: 'button', disabled: busy || loading || choosing, onClick: exportHtml }, t('exportHtml')),
+              h('button', { className: 'dss-btn', 'data-kind': 'primary', type: 'button', disabled: busy || loading || choosing, onClick: exportPng }, t('exportPng'))
             )
           )
         )
@@ -1788,6 +2484,7 @@ window.__ModuleLoader__.load({
               sessionId: props.sessionId,
               useChat: props.useChat,
               useSessions: props.useSessions,
+              pickFolder: props.pickFolder,
               close: () => setOpen(false),
             })
           : null
@@ -1811,7 +2508,14 @@ window.__ModuleLoader__.load({
             name: 'conversation.composer.dock',
             id: TRIGGER_ID,
             order: 12,
-            inject: () => ({ t }),
+            inject: () => {
+              let pickFolder
+              try {
+                const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : ctx.uiWorkspace
+                if (workspace && typeof workspace.pickDirectory === 'function') pickFolder = () => workspace.pickDirectory()
+              } catch {}
+              return { t, pickFolder }
+            },
           },
           ShareTrigger
         )
