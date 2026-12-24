@@ -1253,7 +1253,22 @@ window.__ModuleLoader__.load({
             used += w
             continue
           }
-          if (line) flushLine()
+          if (line) {
+            // Move the preceding ideograph with punctuation only if both fit.
+            const pair = /[\u3400-\u9fff（【《「『“‘]$/u.exec(line.trimEnd())
+            if (pair && (/^[，。！？、；：）】》」』”’…]/u.test(token.text) || /[（【《「『“‘]/u.test(pair[0])) &&
+                pair.index > 0 && measureText(pair[0] + token.text, font) <= limit) {
+              const rest = line.slice(pair.index) + token.text
+              if (measureText(rest, font) <= limit) {
+                line = line.slice(0, pair.index)
+                flushLine()
+                line = rest
+                used = measureText(line, font)
+                continue
+              }
+            }
+            flushLine()
+          }
           if (w <= limit + 0.001) {
             line = token.text
             used = w
